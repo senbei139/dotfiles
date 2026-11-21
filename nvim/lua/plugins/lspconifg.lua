@@ -7,70 +7,58 @@ return {
     },
     event = { 'BufReadPost', 'BufNewFile' },
     config = function()
-      -- Loading nvim-cmp
-      local capabilities = require("cmp_nvim_lsp").default_capabilities()
-      local lspconfig = require('lspconfig')
+      -- nvim 0.11: server definitions come from nvim-lspconfig's lsp/*.lua and are
+      -- customised with vim.lsp.config(); require('lspconfig') is deprecated.
 
-      local use_biome = function()
-        return lspconfig.util.root_pattern('biome.json')(vim.fn.getcwd())
-      end
-
-      -- TypeScript / JavaScript
-      lspconfig.ts_ls.setup({
-        capabilities = capabilities,
+      -- nvim-cmp capabilities for every server
+      vim.lsp.config('*', {
+        capabilities = require("cmp_nvim_lsp").default_capabilities(),
       })
 
-      -- ESLint
-      local eslint_opts = {
-        capabilities = capabilities,
-        cmd = { "npx", "eslint", "." }
-      }
+      local use_biome = function()
+        return vim.fs.root(vim.fn.getcwd(), 'biome.json') ~= nil
+      end
 
-      eslint_opts.on_attach = function(client)
-        if not use_biome() then
-          client.stop(true)
+      -- Project roots: the nearest tsconfig / package.json / biome.json, not the
+      -- monorepo lock file, so each package's own node_modules is used.
+      local function nearest(markers)
+        return function(bufnr, on_dir)
+          local root = vim.fs.root(bufnr, markers)
+          if root then
+            on_dir(root)
+          end
         end
       end
 
-      lspconfig.ts_ls.setup({
-        capabilities = capabilities,
+      -- TypeScript / JavaScript
+      vim.lsp.config('ts_ls', {
+        root_dir = nearest({ 'tsconfig.json', 'jsconfig.json', 'package.json' }),
       })
-      lspconfig.eslint.setup(eslint_opts)
 
-      lspconfig.biome.setup({
-        capabilities = capabilities,
-        cmd = { "npx", "biome", "lsp-proxy" },
-        on_new_config = function(new_config)
-          local pnpm = lspconfig.util.root_pattern("pnpm-lock.yml", "pnpm-lock.yaml")(vim.api.nvim_buf_get_name(0))
-          local cmd = { "npx", "biome", "lsp-proxy" }
-          if pnpm then
-            cmd = { "pnpm", "biome", "lsp-proxy" }
+      -- ESLint: only kept alive when the project also has a biome.json
+      vim.lsp.config('eslint', {
+        on_attach = function(client)
+          if not use_biome() then
+            client:stop(true)
           end
-          new_config.cmd = cmd
         end,
       })
 
-      -- Svelte
-      lspconfig.svelte.setup({
-        capabilities = capabilities,
+      -- Biome: the project's own binary, npx otherwise
+      vim.lsp.config('biome', {
+        root_dir = nearest({ 'biome.json', 'biome.jsonc' }),
+        cmd = function(dispatchers, config)
+          local cmd = { "npx", "biome", "lsp-proxy" }
+          local local_bin = config.root_dir and config.root_dir .. '/node_modules/.bin/biome'
+          if local_bin and vim.fn.executable(local_bin) == 1 then
+            cmd = { local_bin, "lsp-proxy" }
+          end
+          return vim.lsp.rpc.start(cmd, dispatchers, { cwd = config.root_dir })
+        end,
       })
 
-      -- Dart
-      lspconfig.dartls.setup({
-        capabilities = capabilities,
-      })
-
-      -- Go
-      lspconfig.gopls.setup({
-        capabilities = capabilities,
-      })
-
-      -- Python
-      lspconfig.ruff.setup{
-        capabilities = capabilities,
-      }
-      lspconfig.pyright.setup({
-        capabilities = capabilities,
+      -- Python: Ruff for lint/format, Pyright for the rest
+      vim.lsp.config('pyright', {
         settings = {
           pyright = {
             disableOrganizeImports = true, -- Using Ruff
@@ -85,8 +73,7 @@ return {
       })
 
       -- Lua
-      lspconfig.lua_ls.setup({
-        capabilities = capabilities,
+      vim.lsp.config('lua_ls', {
         settings = {
           Lua = {
             diagnostics = {
@@ -96,15 +83,29 @@ return {
         },
       })
 
-      -- Rust
-      lspconfig.rust_analyzer.setup({
-        capabilities = capabilities,
+      vim.lsp.enable({
+        -- TypeScript / JavaScript
+        'ts_ls',
+        'eslint',
+        'biome',
+        -- Svelte
+        'svelte',
+        -- Dart
+        'dartls',
+        -- Go
+        'gopls',
+        -- Python
+        'ruff',
+        'pyright',
+        -- Lua
+        'lua_ls',
+        -- Rust
+        'rust_analyzer',
+        -- Infra / Config
+        'yamlls',
+        'dockerls',
+        'terraformls',
       })
-
-      -- Infra / Config
-      lspconfig.yamlls.setup({ capabilities = capabilities })
-      lspconfig.dockerls.setup({ capabilities = capabilities })
-      lspconfig.terraformls.setup({ capabilities = capabilities })
 
       vim.keymap.set('n', 'K',  '<cmd>lua vim.lsp.buf.hover()<CR>')
       vim.keymap.set('n', 'gf', '<cmd>lua vim.lsp.buf.format()<CR>')
@@ -115,9 +116,9 @@ return {
       vim.keymap.set('n', 'gn', '<cmd>lua vim.lsp.buf.rename()<CR>')
       vim.keymap.set('n', 'ga', '<cmd>lua vim.lsp.buf.code_action()<CR>')
       vim.keymap.set('n', 'ge', '<cmd>lua vim.diagnostic.open_float()<CR>')
-      vim.keymap.set('n', 'g]', '<cmd>lua vim.diagnostic.goto_next()<CR>')
-      vim.keymap.set('n', 'g[', '<cmd>lua vim.diagnostic.goto_prev()<CR>')
-      vim.keymap.set("n", "<space>e", "<cmd>lua vim.lsp.diagnostic.show_line_diagnostics()<CR>")
+      vim.keymap.set('n', 'g]', '<cmd>lua vim.diagnostic.jump({ count = 1, float = true })<CR>')
+      vim.keymap.set('n', 'g[', '<cmd>lua vim.diagnostic.jump({ count = -1, float = true })<CR>')
+      vim.keymap.set("n", "<space>e", "<cmd>lua vim.diagnostic.open_float()<CR>")
     end
   }
 }
