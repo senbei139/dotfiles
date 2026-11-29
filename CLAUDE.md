@@ -192,6 +192,11 @@ tmux -L outer capture-pane -pe -t 0 | tail -3   # 色つき（エスケープシ
   通常モードでは文字キーを `:ignore` に潰し、`/` で `unbind(...)` して打てる状態に戻す。
   `rebind` は起動時に定義した内容しか復元できないので、同じキーをモードごとに
   違う動作にしたいときは `transform` で `$FZF_PROMPT`（= モード表示）を見て分岐する
+- **`swap-pane` / `join-pane` は `-s` を省くと印付きのペイン (`prefix + m`) が元になる。**
+  今のペインを動かしたいなら `-s` を明示する。ただし `-s` / `-t` や choose-tree の
+  テンプレートは書式を展開しない (`#{pane_id}` は `can't find pane` になる) ので、
+  `run -C '... -s "#{pane_id}" ...'` を通す。`swap-pane` は `-d` を付けないと
+  フォーカスが元の位置に残る
 - **`tmux set -wtu <target> <option>` は効かない。** getopt が `-t` の引数を `"u"` と
   読んでしまう。`set -w -u -t <target> <option>` と分けて書く
 - **ペイン ID は tmux サーバごとの通番。** 状態をソケット名で分けずに置くと、検証用の
