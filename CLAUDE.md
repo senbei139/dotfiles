@@ -22,7 +22,6 @@ sh dotfilesLink.sh  # ~/ 以下へシンボリックリンクを張る
 | `tmux-agent-state` | ペインで動いている Claude Code の状態を記録・集計する。Claude Code の hooks から呼ばれる。`~/.local/bin` へリンク |
 | `wezterm/` | wezterm。タブバーは非表示で、情報はタイトルバーと tmux のフッターに集約 |
 | `nvim/` | Neovim (lazy.nvim)。`.vimrc` は dein ベースの旧設定で現在は未使用 |
-| `herdr/` | herdr（AI エージェント向けターミナルワークスペース）。キーバインドは tmux に合わせてある |
 | `.zshrc` / `.zprofile` | zsh。`.zprofile` から `.zshrc` を source しないこと（二重読み込みになる） |
 
 ## tmux の設計
@@ -30,8 +29,7 @@ sh dotfilesLink.sh  # ~/ 以下へシンボリックリンクを張る
 wezterm 側でタブバーを消しているため、**tmux のフッターが唯一の情報源**になっている。
 
 セッション / ウィンドウの一覧と移動は **switch 画面**（`prefix + w` = `choose-tree -F`）に
-まとめてある。このリポジトリではこの画面を「switch 画面」と呼ぶ
-（herdr 側の `prefix + w` は別実装の `goto`）。
+まとめてある。このリポジトリではこの画面を「switch 画面」と呼ぶ。
 
 `prefix + W` は同じ画面を **生成 AI のいるウィンドウだけに絞った版**（`choose-tree -f`）。
 どちらも switch 画面を開いたまま押せて、その場で絞り込みを切り替えられる。
