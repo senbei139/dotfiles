@@ -75,8 +75,8 @@
     "command": "~/.claude/statusline.sh"
   },
   "enabledPlugins": {
-    "document-skills@anthropic-agent-skills": true,
-    "typescript-lsp@claude-plugins-official": true,
+    "document-skills@anthropic-agent-skills": false,
+    "typescript-lsp@claude-plugins-official": false,
     "pyright-lsp@claude-plugins-official": true
   },
   "language": "Japanese",
@@ -87,7 +87,15 @@
     }
   },
   "tui": "fullscreen",
+  "voice": {
+    "enabled": true,
+    "mode": "hold"
+  },
   "theme": "dark-daltonized",
   "remoteControlAtStartup": true,
-  "voiceEnabled": true
+  "skillOverrides": {
+    "dead-code-cleanup": "off",
+    "agentws-reporting": "off",
+    "find-skills": "off"
+  }
 }
