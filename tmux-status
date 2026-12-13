@@ -3,7 +3,11 @@
 # tmux のステータスライン用セグメントを生成する。
 # 出力には tmux の書式指定 (#[...]) をそのまま含めてよい。
 #
-#   tmux-status git <path>  -> ブランチと作業ツリーの状態
+#   tmux-status git <path>        -> ブランチと作業ツリーの状態 (tmux の書式指定つき)
+#   tmux-status git <path> --tsv  -> 同じ内容を "色<TAB>属性<TAB>テキスト" の行で返す
+#
+# --tsv は wezterm の update-status から読むためのもの。wezterm は tmux の
+# #[...] を解釈しないので、色は呼び出し側 (wezterm.format) で付けてもらう。
 #
 # NOTE: ステータス更新のたびに呼ばれるため、git の呼び出しは最小限に抑える。
 #       --no-optional-locks を付けてインデックスのロックを取らせない
@@ -22,6 +26,8 @@ PROTECTED_BRANCHES=(main master release develop)
 
 git_segment() {
   local repo_dir=$1
+  local format=tmux
+  [[ $2 == --tsv ]] && format=tsv
   # NOTE: zsh の $path は $PATH と連動する特殊変数なので変数名に使わない
   [[ -n $repo_dir && -d $repo_dir ]] || return 0
 
@@ -63,15 +69,19 @@ git_segment() {
     branch_color=$ACCENT_RED
   fi
 
-  local out="#[fg=${branch_color}] ${branch}"
+  # セグメントを (色, 属性, テキスト) で積んでおき、出力形式ごとに組み立てる
+  local -a seg_color seg_attr seg_text
+  add_seg() { seg_color+=("$1"); seg_attr+=("$2"); seg_text+=("$3") }
 
-  (( ahead > 0 ))  && out+="#[fg=${ACCENT_GREEN}] ↑${ahead}"
-  (( behind > 0 )) && out+="#[fg=${ACCENT_RED}] ↓${behind}"
+  add_seg $branch_color "" " ${branch}"
 
-  (( staged > 0 ))    && out+="#[fg=${ACCENT_GREEN}] +${staged}"
-  (( unstaged > 0 ))  && out+="#[fg=${ACCENT_YELLOW}] ~${unstaged}"
-  (( untracked > 0 )) && out+="#[fg=${FG_DIM}] ?${untracked}"
-  (( conflict > 0 ))  && out+="#[fg=${ACCENT_RED}] !${conflict}"
+  (( ahead > 0 ))  && add_seg $ACCENT_GREEN "" " ↑${ahead}"
+  (( behind > 0 )) && add_seg $ACCENT_RED   "" " ↓${behind}"
+
+  (( staged > 0 ))    && add_seg $ACCENT_GREEN  "" " +${staged}"
+  (( unstaged > 0 ))  && add_seg $ACCENT_YELLOW "" " ~${unstaged}"
+  (( untracked > 0 )) && add_seg $FG_DIM        "" " ?${untracked}"
+  (( conflict > 0 ))  && add_seg $ACCENT_RED    "" " !${conflict}"
 
   # rebase / merge などの作業中は取り違えると事故になるので目立たせる
   local progress=""
@@ -86,12 +96,29 @@ git_segment() {
   elif [[ -f $git_dir/BISECT_LOG ]]; then
     progress="BISECT"
   fi
-  [[ -n $progress ]] && out+="#[fg=${ACCENT_RED}]#[bold] ${progress}#[nobold]"
+  [[ -n $progress ]] && add_seg $ACCENT_RED bold " ${progress}"
 
+  local -i i
+  if [[ $format == tsv ]]; then
+    for (( i = 1; i <= $#seg_text; i++ )); do
+      print -r -- "${seg_color[i]}"$'\t'"${seg_attr[i]}"$'\t'"${seg_text[i]}"
+    done
+    return 0
+  fi
+
+  local out=""
+  for (( i = 1; i <= $#seg_text; i++ )); do
+    out+="#[fg=${seg_color[i]}]"
+    if [[ ${seg_attr[i]} == bold ]]; then
+      out+="#[bold]${seg_text[i]}#[nobold]"
+    else
+      out+="${seg_text[i]}"
+    fi
+  done
   print -rn -- "${out}#[default]"
 }
 
 case $1 in
-  git) git_segment "$2" ;;
-  *)   print -u2 "usage: ${0:t} git <path>"; exit 1 ;;
+  git) git_segment "$2" "$3" ;;
+  *)   print -u2 "usage: ${0:t} git <path> [--tsv]"; exit 1 ;;
 esac
