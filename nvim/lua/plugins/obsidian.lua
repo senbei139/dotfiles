@@ -21,7 +21,7 @@ return {
     workspaces = {
       {
         name = "notes",
-        path = "~/workspace/github.com/" .. vim.fn.expand("$USERNAME") .. "/knowledge-engine/notes",
+        path = "~/workspace/github.com/senbei139/knowledge-engine/notes",
       },
     },
     -- -- Alternatively - and for backwards compatibility - you can set 'dir' to a single path instead of
