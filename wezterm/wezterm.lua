@@ -65,8 +65,21 @@ config.cursor_blink_ease_out = 'Constant'
 
 -- ----------------------------------------------------
 -- -- Session
--- -- NOTE: enable_tab_bar = false のため現在は表示されない
+-- -- 下部のステータス行。現在は cwd と git を tmux のフッターに
+-- -- 出しているので使っていない。
+-- --
+-- -- NOTE: update-status は enable_tab_bar = false でも発火する。
+-- --       ガードなしだと、表示されないまま毎秒 git を起動することになる。
+-- -- 出すときに直すこと:
+-- --   - pane:* はペインが閉じた直後に "pane id N not found in mux" で
+-- --     例外を投げるので pcall で包む
+-- --   - tmux はペインの OSC 7 を外に出さないので
+-- --     get_current_working_dir() は中のフォーカス移動に追随しない
+-- --     (`tmux display-message -c <tty> -p '#{pane_current_path}'` から引く)
 -- ----------------------------------------------------
+
+-- タブバー (= 下部のステータス行) を出すか。下の Tab セクションと連動させる
+local ENABLE_TAB_BAR = false
 
 local DEFAULT_FG = { Color = '#9a9eab' }
 
@@ -94,6 +107,11 @@ local function GetGitBranch(elems, file_path)
 end
 
 wezterm.on('update-status', function(window, pane)
+  -- 表示していないなら何もしない (毎秒 git を起動しないため)
+  if not ENABLE_TAB_BAR then
+    return
+  end
+
   local right_elems = {}
   local left_elems = {}
 
@@ -146,14 +164,12 @@ end)
 -- ----------------------------------------------------
 -- -- Tab
 -- ----------------------------------------------------
--- タブバー（下部ステータス）を非表示
-config.enable_tab_bar = false
--- config.tab_bar_at_bottom = true
--- config.show_tabs_in_tab_bar = false
--- config.show_new_tab_button_in_tab_bar = false
--- config.window_frame = {
---   font_size = 13.5,
--- }
+-- タブバーは出さない。タブの一覧も cwd/git も tmux のフッターが
+-- 持っているので、wezterm 側に出す情報がない
+-- (下部に出すときは Session セクションの ENABLE_TAB_BAR を true にして、
+--  use_fancy_tab_bar = false と tab_bar_at_bottom = true を足す。
+--  fancy tab bar は下部に置けない)
+config.enable_tab_bar = ENABLE_TAB_BAR
 
 -- ----------------------------------------------------
 -- -- Pane
