@@ -26,11 +26,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash '/Users/senbei139/.claude/hooks/herdr-agent-state.sh' session",
-            "timeout": 10
-          },
-          {
-            "type": "command",
             "command": "\"$HOME/.local/bin/tmux-agent-state\" hook idle"
           }
         ]
