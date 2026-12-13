@@ -19,7 +19,7 @@ sh dotfilesLink.sh  # ~/ 以下へシンボリックリンクを張る
 |---|---|
 | `.tmux.conf` | tmux。フッターと switch 画面（`prefix + w` = `choose-tree -F`）を独自に構成している |
 | `tmux-status` | tmux のステータスライン用に git の状態を生成する。`~/.local/bin` へリンク |
-| `tmux-agent-state` | ペインで動いている Claude Code の状態を記録・集計する。Claude Code の hooks から呼ばれる。`~/.local/bin` へリンク |
+| `tmux-agent-state` | ペインで動いている生成 AI (Claude Code / Codex) の状態を記録・集計する。Claude Code の hooks からも呼ばれる。`~/.local/bin` へリンク |
 | `wezterm/` | wezterm。タブバーは非表示で、情報はタイトルバーと tmux のフッターに集約 |
 | `nvim/` | Neovim (lazy.nvim)。`.vimrc` は dein ベースの旧設定で現在は未使用 |
 | `.zshrc` / `.zprofile` | zsh。`.zprofile` から `.zshrc` を source しないこと（二重読み込みになる） |
@@ -65,25 +65,39 @@ tmux 側のエラー（名前の重複など）はポップアップが閉じる
 
 ### 生成 AI の状態
 
-Claude Code のペインは `pane_current_command` がバージョン文字列 (`2.1.267`) になって
-何も分からないので、ウィンドウ名は端末タイトル (会話のタイトルが `✳` 付きで入る) から
-取る (`automatic-rename-format`)。長くなるので表示する側で `#{=/N/…}` で畳む。
-
-
-tmux にエージェントの概念は無いので、状態は **Claude Code の hooks と画面の判定を合わせて**決める
-(`tmux-agent-state hook <state>`、割り当ては `.claude/settings.json`)。
+対象は **Claude Code と Codex**。tmux にエージェントの概念は無いので、
+「どのペインで動いているか」と「どういう状態か」を自前で決める。
 switch 画面（`choose-tree -F`）とフッターの AI セグメントが、同じ `@ai_state` を読む。
 
-- **hooks**: Claude Code が動いているペインを記録する。画面で判定しない画面
-  (transcript の表示中など) のときだけ、hook が書いた状態を使う
+**どのペインか**は、画面ではなくコマンド名か hooks で決める。
+
+| | 決め方 | ウィンドウ名 (`automatic-rename-format`) |
+|---|---|---|
+| Claude Code | hooks (`tmux-agent-state hook <state>`、割り当ては `.claude/settings.json`) | 端末タイトル (会話のタイトルが `✳` 付きで入る) |
+| Codex | `pane_current_command` が `codex` | 端末タイトル (`会話のタイトル \| ディレクトリ`)。ディレクトリと応答中のスピナー (点字) を落とす |
+
+Claude Code は `pane_current_command` がバージョン文字列 (`2.1.267`) になって
+何も分からないので hooks で記録する。Codex はネイティブに入れれば分かるので設定が要らない
+(npm 版はシムが `node` になるので `brew install --cask codex`。`initilize.sh` に入れてある)。
+ウィンドウ名は長くなるので表示する側で `#{=/N/…}` で畳む。
+
+**どういう状態か**は画面から判定する (Codex は herdr も画面だけで決めている)。
+
 - **画面**: 承認待ち・実行中・待機を `capture-pane` と端末タイトル (`pane_title`) から判定する。
-  ルールは herdr の `src/detect/manifests/claude.toml` を `tmux-agent-state` の `classify` に
-  移植したもの。判定が外れたら herdr 側の更新を見て合わせる
-  (`tmux-agent-state explain <pane>` で一致したルールが分かる)
+  ルールは herdr の `src/detect/manifests/{claude,codex}.toml` を `tmux-agent-state` の
+  `classify_claude` / `classify_codex` に移植したもの
+  (最新版は `https://herdr.dev/agent-detection/<id>.toml` で取れる)。判定が外れたら
+  herdr 側の更新を見て合わせる (`tmux-agent-state explain <pane>` で一致したルールが分かる)
+- **記録した状態**: 画面で判定しない画面 (transcript の表示中など) のときの拠り所。
+  Claude Code は hook が書いた値、Codex は hook が無いので画面から決めた値を書き戻して使う
 
 hook だけでは、承認したあとに実行中へ戻ったことが分からない (次に来るのは `Stop`)。
 また `Notification` は入力が 60 秒無いときにも来るので、承認待ちとは限らない。
 そのため承認待ちと実行中は画面を優先し、`Notification` では状態を書き換えない。
+
+Codex のルールは 1 つだけ herdr に無いものを足してある (`trust_folder`)。
+Codex 0.156.1 のフォルダ信頼の確認は herdr の `trust_directory` が見ている形ではなく、
+選択肢の行が `› ` で始まるので入力欄と区別がつかず、他のルールにも掛からない。
 
 記号は `●` に固定し、**意味は色だけに持たせる**。
 
@@ -210,7 +224,15 @@ tmux -L outer capture-pane -pe -t 0 | tail -3   # 色つき（エスケープシ
   `esc to interrupt` や `do you want to proceed?` は説明のために表示されることがあり、
   `capture-pane` を grep する方式では誤検出する (実際に無関係なペインが承認待ちに見えた)。
   herdr と同じく、見る範囲を画面下部や入力欄に絞り、複数の文字の組み合わせで判定すること。
-  Claude Code のペインかどうかは hooks で記録し、画面で推測しない
+  どのペインで生成 AI が動いているかは、hooks かコマンド名で決めて画面で推測しない
+- **npm 版の Codex は `pane_current_command` が `node` になる。** 起動するのが
+  `#!/usr/bin/env node` のシムで、ネイティブバイナリはその子になるため。
+  コマンド名で Codex のペインだと判定できるのは、ネイティブに入れたとき
+  (`brew install --cask codex`) だけ
+- **tmux の書式の正規表現 (`#{s/A/B/:...}`) で `\|` は「または」になる。**
+  リテラルの `|` を書くなら `[|]` にする。`#{s/ \| [^|]*$//:...}` は区切りの前の空白にも
+  一致して、そこも消えてしまった (置換は全一致に効く)。なお `#{s|A|B|:...}` の
+  区切り文字に `|` を使うと、パターンの中で選択 (`(a|b)`) が書けなくなる
 - **`zsh/pcre` で `\x{2800}` のような文字を使うには UTF-8 のロケールが要る。**
   ロケールが無い環境では `character value in \x{} or \o{} is too large` で失敗する
 - **choose-tree の tree mode のキーはハードコードで、`bind -T` では増やせない。**

@@ -9,6 +9,11 @@ brew install --cask wezterm
 brew install tmux fzf
 brew install zsh-syntax-highlighting
 
+# --- Codex ---
+# npm 版はシムが node なので pane_current_command が node になり、tmux-agent-state が
+# Codex のペインだと分からない。ネイティブに入れること
+brew install --cask codex
+
 brew install xwmx/taps/nb
 brew install fortune cowsay
 brew install gh ghq git-delta

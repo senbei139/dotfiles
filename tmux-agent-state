@@ -1,6 +1,6 @@
 #!/bin/zsh
 #
-# ペインで動いている生成 AI (Claude Code) の状態を記録・集計する。
+# ペインで動いている生成 AI (Claude Code / Codex) の状態を記録・集計する。
 #
 #   tmux-agent-state hook <state>  -> Claude Code の hooks から呼ばれて状態を書く
 #   tmux-agent-state windows       -> ウィンドウごとの状態 (確認用)
@@ -8,18 +8,25 @@
 #   tmux-agent-state sync          -> ウィンドウとペインの印 (@ai_state など) を更新する
 #   tmux-agent-state jump [state]  -> そのペインへ移動する (既定: 承認待ち -> 実行中)
 #   tmux-agent-state list          -> 確認用。ペインごとの状態と経過秒を出す
-#   tmux-agent-state explain <pane>         -> 確認用。画面の判定に使ったルールを出す
-#   tmux-agent-state explain - [title] < f  -> 同上。画面を標準入力から読む (ルールの検証用)
+#   tmux-agent-state explain <pane>                 -> 確認用。画面の判定に使ったルールを出す
+#   tmux-agent-state explain - [title] [agent] < f  -> 同上。画面を標準入力から読む (ルールの検証用)
 #
-# 状態は hooks と画面の両方から決める。
-#   hooks: Claude Code が動いているペインを記録する。画面で判定できないとき (transcript の
-#          表示中など) は hook が書いた状態を使う。hook だけでは承認したあとに実行中へ
-#          戻ったことが分からない (次に来るのは Stop) ので、状態は画面を優先する。
-#   画面:  承認待ち・実行中・待機を判定する。判定ルールは herdr から移植した (下の classify)。
+# どのペインで生成 AI が動いているかは、画面ではなくコマンド名か hooks で決める。
+#   Claude Code: hooks が記録する (pane_current_command がバージョン文字列になることがあり、
+#                コマンド名では分からないため)。
+#   Codex:       pane_current_command が codex かどうかで分かる。設定は要らない。
+#                ただし npm 版はシムが node なので、ネイティブに入れること (brew の cask)。
+#
+# 状態そのものは画面から判定する (Codex は herdr も画面だけで決めている)。
+#   画面:  承認待ち・実行中・待機を判定する。判定ルールは herdr から移植した (下の classify_*)。
 #          画面全体を grep すると会話の本文に引っかかるので、見る範囲を画面下部や
 #          入力欄に絞り、複数の文字の組み合わせで判定する。
+#   hooks: 判定しない画面 (transcript の表示中など) のときの拠り所になる。hook だけでは
+#          承認したあとに実行中へ戻ったことが分からない (次に来るのは Stop) ので、
+#          状態は画面を優先する。Codex には hook が無いので、画面から決めた状態を
+#          書き戻して同じ役割をさせる。
 #
-# NOTE: ステータス更新 (5 秒ごと) のたびに呼ばれる。画面の取得は Claude Code の
+# NOTE: ステータス更新 (5 秒ごと) のたびに呼ばれる。画面の取得は生成 AI の
 #       ペインだけにし、1 回の実行で 1 ペインにつき 1 回に抑える。
 # NOTE: ペイン ID は tmux サーバごとの通番なので、状態はソケット名で分けて置く。
 #       分けないと、検証用のサーバ (-L test) を動かしたときに互いの状態を
@@ -62,9 +69,11 @@ pane_file() { print -r -- "$STATE_DIR/${1#\%}" }
 
 ############ 画面の判定 ############
 #
-# herdr (https://github.com/herdrdev/herdr, Apache-2.0) の
-# src/detect/manifests/claude.toml (version 2026.09.11.1) を移植したもの。
-# Claude Code の画面が変わって判定が外れたら、herdr 側の更新を見て合わせる。
+# herdr (https://github.com/herdrdev/herdr, Apache-2.0) の src/detect/manifests を
+# 移植したもの。最新版は https://herdr.dev/agent-detection/<id>.toml で取れる。
+#   claude.toml (version 2026.09.11.1) -> classify_claude
+#   codex.toml  (version 2026.09.23.1) -> classify_codex
+# 画面が変わって判定が外れたら、herdr 側の更新を見て合わせる。
 #
 # herdr と同じく、一致したルールのうち priority が最も高いものを採る
 # (同じ priority ならファイルの先に書かれた方)。ここでは priority の高い順に並べて
@@ -74,6 +83,7 @@ pane_file() { print -r -- "$STATE_DIR/${1#\%}" }
 typeset -a SCR           # 画面の行
 typeset TITLE            # 端末タイトル (OSC 0/2)
 typeset -i TOP LAST_RULE # 入力欄の上の罫線 / 最後の罫線の行番号 (無ければ 0)
+typeset -i PROMPT_LAST PROMPT_CUR # Codex の入力欄 (› の行)。下の scan_prompt を参照
 typeset REG LOW          # 判定に使う範囲と、その小文字版
 typeset RULE             # 一致したルール
 
@@ -92,6 +102,24 @@ scan_screen() {
     (( rules++ ))
     (( rules == 1 )) && LAST_RULE=i
     (( rules == 2 )) && { TOP=i; break }
+  done
+}
+
+# Codex の画面には罫線の入力欄が無く、代わりに "›" の行が入力欄になる。
+# herdr の codex_prompt_line / current_codex_prompt_index と同じ判定をする。
+#   PROMPT_LAST: 最後の "›" の行
+#   PROMPT_CUR:  そのうち「今の」入力欄。後ろに応答の行 (• ■ ✗ ✓ で始まる行) があれば
+#                その入力欄は過去のものなので 0 にする
+scan_prompt() {
+  local -i i
+  PROMPT_LAST=0 PROMPT_CUR=0
+  for (( i = ${#SCR}; i >= 1; i-- )); do
+    [[ $SCR[i] == '›' || $SCR[i] == '› '* ]] && { PROMPT_LAST=i; break }
+  done
+  (( PROMPT_LAST )) || return
+  PROMPT_CUR=PROMPT_LAST
+  for (( i = PROMPT_LAST + 1; i <= ${#SCR}; i++ )); do
+    [[ $SCR[i] == (•|■|✗|✓)* ]] && { PROMPT_CUR=0; return }
   done
 }
 
@@ -119,6 +147,18 @@ region() {
       done
       (( start )) && REG=${(F)SCR[start,-1]} || REG=
       ;;
+    top_non_empty_lines\(<->\))
+      count=${${1#*\(}%\)} start=0 n=0
+      for (( i = 1; i <= ${#SCR} && n < count; i++ )); do
+        [[ -n ${SCR[i]//[[:space:]]/} ]] && { (( n++ )); start=i }
+      done
+      (( start )) && REG=${(F)SCR[1,start]} || REG=
+      ;;
+    # 以下は Codex 用。入力欄が無ければ画面全体
+    after_last_prompt_marker) (( PROMPT_LAST )) && REG=${(F)SCR[PROMPT_LAST+1,-1]} || REG=${(F)SCR} ;;
+    before_current_prompt_marker) (( PROMPT_CUR )) && REG=${(F)SCR[1,PROMPT_CUR-1]} || REG=${(F)SCR} ;;
+    # 今の入力欄があるなら空にする = 入力待ちの画面ではルールを効かせない
+    whole_recent_without_current_prompt_marker) (( PROMPT_CUR )) && REG= || REG=${(F)SCR} ;;
   esac
   LOW=${(L)REG}
 }
@@ -148,8 +188,15 @@ line_re() {
 }
 
 # SCR と TITLE から状態を判定して REPLY に置く (blocked / working / idle / unknown)。
-# unknown は「判定しない」画面 (transcript の表示中など)。hooks が書いた状態を使う
+# unknown は「判定しない」画面 (transcript の表示中など)。前に記録した状態を使う
 classify() {
+  case $1 in
+    codex) classify_codex ;;
+    *)     classify_claude ;;
+  esac
+}
+
+classify_claude() {
   scan_screen
   RULE=
 
@@ -254,45 +301,130 @@ classify() {
   RULE=fallback REPLY=idle
 }
 
+classify_codex() {
+  scan_prompt
+  RULE=
+
+  region osc_title
+  if has 'action required'; then
+    RULE=osc_title_blocked REPLY=blocked; return
+  fi
+  if re '(?:^| )[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?: |$)'; then
+    RULE=osc_title_working REPLY=working; return
+  fi
+
+  region after_last_prompt_marker
+  if has '↑/↓ to scroll' 'pgup/pgdn to' 'home/end to jump' 'q to quit' &&
+     { has 'esc to edit prev' || has 'esc/← to edit prev' }; then
+    RULE=transcript_viewer REPLY=unknown; return
+  fi
+
+  region 'top_non_empty_lines(20)'
+  if re '\A> You are in [^\r\n]+(?:\r?\n|$)' &&
+     re '(?s)Do\s+you\s+trust\s+the\s+contents\s+of\s+this\s+directory\?'; then
+    RULE=trust_directory REPLY=blocked; return
+  fi
+  # herdr の manifest (2026.09.23.1) に無い分。Codex 0.156.1 の信頼確認は上の形ではなく
+  # "Trust this folder?" になっていて、選択肢の行が "› " で始まるため
+  # 入力欄と区別がつかず、他のルールに掛からない
+  if has 'folder access' 'trust this folder?' &&
+     line_re '^\s*›?\s*1\. Trust and continue\s*$'; then
+    RULE=trust_folder REPLY=blocked; return
+  fi
+
+  region 'bottom_non_empty_lines(20)'
+  if has 'update available!' 'update now' &&
+     re 'Skip\s+until\s+next\s+version' && re 'Press enter to continue\s*\z'; then
+    RULE=startup_update REPLY=blocked; return
+  fi
+
+  region after_last_prompt_marker
+  if has 'press enter to confirm or esc to cancel' || has 'enter to submit answer' ||
+     has 'enter to submit all' || has 'allow command?' ||
+     has 'all results' 'filesystem only' 'plugins'; then
+    RULE=live_strong_blocker REPLY=blocked; return
+  fi
+
+  # 入力欄が出ていない画面だけを見る。入力欄の "›" は応答中だと点滅する記号に変わるので、
+  # その形で画面が終わっているなら (= 後ろに応答が無いなら) 承認待ちではない
+  region whole_recent_without_current_prompt_marker
+  if { has '[y/n]' || has 'yes (y)' ||
+       { has 'do you want to' && { has 'yes' || has '❯' } } ||
+       { has 'would you like to' && { has 'yes' || has '❯' } } } &&
+     ! re '(?m)^›[⠁⠂⠄⠈⠐⠠⡀⢀][^\n]*(?:\n(?:[^•■✗✓\n][^\n]*)?)*\z'; then
+    RULE=weak_blocker REPLY=blocked; return
+  fi
+
+  # 実行中は経過時間 "(12s)" が出る。中断のキー案内は消せるので時間だけを要る条件にし、
+  # そのあとに応答が続いていないこと (= 今も動いていること) を形で確かめる
+  region before_current_prompt_marker
+  if { has ' to interrupt)' || has 's)' } &&
+     re '(?m)^(?:[•◦][ \t]+)?[^\s›•◦■✗✓─][^\r\n]* \((?:[0-9]+[hm] )*[0-9]+s(?: • [^\r\n]+? to interrupt)?\)(?: · [^\r\n]*)?(?:\r?\n(?:[^•◦›■✗✓─\r\n][^\r\n]*|•[ \t]+(?:Queued\s+follow-up\s+inputs|Messages\s+to\s+be\s+submitted\s+after\s+next\s+tool\s+call(?:\s+\(press\s+[^\r\n]+?\s+to\s+interrupt\s+and\s+send\s+immediately\))?|Messages\s+to\s+be\s+submitted\s+at\s+end\s+of\s+turn)|›[⠁⠂⠄⠈⠐⠠⡀⢀][^\r\n]*)?)*\s*\z' &&
+     ! line_re '^(?:[•◦][ \t]+)?Reconnect failed — check the endpoint, then relaunch \([0-9hms ]+\)$'; then
+    RULE=screen_working_fallback REPLY=working; return
+  fi
+
+  RULE=fallback REPLY=idle
+}
+
 # ペインの画面とタイトルを読んで判定する
 classify_pane() {
   SCR=("${(@f)$(tmux capture-pane -p -t "$1" 2>/dev/null)}")
   TITLE=$2
-  classify
+  classify $3
 }
 
 ############ 状態の集計 ############
 
 # 生きているペインの一覧を 1 回の呼び出しで取る。
-# "22 home:3 <タイトル>" の形で返す (ペイン ID の % は落とす)
+# "22 home:3 codex <タイトル>" の形で返す (ペイン ID の % は落とす)。
+# タイトルは空白を含むので末尾に置く
 live_panes() {
-  tmux list-panes -a -F '#{pane_id} #{session_name}:#{window_index} #{pane_title}' 2>/dev/null |
+  tmux list-panes -a -F '#{pane_id} #{session_name}:#{window_index} #{pane_current_command} #{pane_title}' 2>/dev/null |
     sed 's/^%//'
 }
 
-# hooks が書いた状態と画面の判定を合わせて "pane_id target state age" を出す。
+# 記録した状態と画面の判定を合わせて "pane_id target state age" を出す。
 # 閉じたペインのファイルはここで捨てる (hooks には終了を伝える手段がないものもある)
 read_states() {
-  local -A target title
-  local id tgt ttl
-  while read -r id tgt ttl; do
-    target[$id]=$tgt title[$id]=$ttl
+  local -A target title cmd
+  local id tgt cur ttl
+  while read -r id tgt cur ttl; do
+    target[$id]=$tgt cmd[$id]=$cur title[$id]=$ttl
   done < <(live_panes)
 
-  local file now=$EPOCHSECONDS stored stamp state
+  local file now=$EPOCHSECONDS stored stamp agent state
+  local -A seen
+  # hooks が記録したペイン (Claude Code)
   for file in $STATE_DIR/*(N); do
     id=${file:t}
-    if [[ -z ${target[$id]} ]]; then
-      rm -f -- $file
-      continue
-    fi
-    IFS=$'\t' read -r stored stamp < $file
-    [[ -n $stored ]] || continue
+    [[ -n ${target[$id]} ]] && seen[$id]=1 || rm -f -- $file
+  done
+  # コマンド名で分かるペイン (Codex)。設定を入れなくても拾える
+  for id in ${(k)target}; do
+    [[ ${cmd[$id]} == codex ]] && seen[$id]=1
+  done
+
+  for id in ${(k)seen}; do
+    file=$STATE_DIR/$id
+    stored= stamp= agent=
+    [[ -s $file ]] && IFS=$'\t' read -r stored stamp agent < $file
+    [[ ${cmd[$id]} == codex ]] && agent=codex
+    [[ -n $agent ]] || agent=claude
+    # Claude Code は hook が書いたファイルが唯一の在席の印
+    [[ $agent == claude && -z $stored ]] && continue
     stamp=${stamp:-$now}
 
-    # 画面を優先し、判定しない画面のときだけ hooks が書いた状態を使う
-    classify_pane "%$id" "${title[$id]}"
-    [[ $REPLY == unknown ]] && state=$stored || state=$REPLY
+    # 画面を優先し、判定しない画面のときだけ前に記録した状態を使う
+    classify_pane "%$id" "${title[$id]}" $agent
+    [[ $REPLY == unknown ]] && state=${stored:-idle} || state=$REPLY
+
+    # Codex には hook が無いので、画面から決めた状態をここで書き戻す
+    if [[ $agent == codex && $state != "$stored" ]]; then
+      mkdir -p $STATE_DIR
+      stamp=$EPOCHSECONDS
+      printf '%s\t%s\t%s\n' "$state" "$stamp" codex > $file
+    fi
     print -r -- "$id ${target[$id]} $state $(( now - stamp ))"
   done
 }
@@ -470,17 +602,21 @@ case $1 in
     if [[ $2 == - ]]; then
       SCR=("${(@f)$(cat)}")
       TITLE=$3
-      classify
+      classify ${4:-claude}
     else
       local pane=${2:-$TMUX_PANE}
-      classify_pane "$pane" "$(tmux display-message -p -t "$pane" '#{pane_title}')"
+      local -a info
+      info=(${(f)"$(tmux display-message -p -t "$pane" $'#{pane_current_command}\n#{pane_title}')"})
+      local agent=claude
+      [[ $info[1] == codex ]] && agent=codex
+      classify_pane "$pane" "$info[2]" $agent
     fi
     print -r -- "$REPLY $RULE"
     exit 0
     ;;
 
   *)
-    print -u2 "usage: ${0:t} {hook <state>|windows|status|sync|jump [state]|list|explain <pane>}"
+    print -u2 "usage: ${0:t} {hook <state>|windows|status|sync|jump [state]|list|explain <pane>|explain - [title] [agent]}"
     exit 1
     ;;
 esac
